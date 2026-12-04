@@ -95,3 +95,24 @@ def test_measure_points_returns_one_value_per_day():
             assert len(points) == 1
             assert points[0].value == 61.5  # осталось последнее значение за день
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('metric,column,value', [
+    ('waist', 'waist_cm', 72), ('hips', 'hips_cm', 94),
+    ('thigh', 'thigh_cm', 54), ('chest', 'chest_cm', 90), ('arm', 'arm_cm', 28),
+])
+def test_circumference_history_does_not_change_weight(metric, column, value):
+    async def scenario():
+        async with user_session() as (session, user):
+            before = (user.current_weight_kg, user.daily_calories)
+            await add_measurement(session, user=user, **{column: value})
+            _, updated = await add_measurement(session, user=user, **{column: value - 1})
+            points = await measure_points(session, user.id, field=metric, days=30,
+                                          timezone_name='Europe/Moscow')
+            assert points[-1].value == value - 1
+            assert (user.current_weight_kg, user.daily_calories) == before
+            assert updated is False
+            weights = await measure_points(session, user.id, field='weight', days=30,
+                                           timezone_name='Europe/Moscow')
+            assert weights == []
+    asyncio.run(scenario())
