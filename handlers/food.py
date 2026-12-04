@@ -11,7 +11,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, Message, InlineKeyboardButton, InlineKeyboardMarkup
 
 import config
 from db import get_session
@@ -77,6 +77,40 @@ VOICE_HEARD_NOT_PARSED = (
     "Попробуй ещё раз или напиши текстом: "
     "«тарелка борща со сметаной и два куска бородинского»."
 )
+
+VOICE_UNAVAILABLE = (
+    "Сейчас не получается распознать голосовое — это временный сбой.\n\n"
+    "Напиши, что ты ела, текстом или отправь фото блюда 📸"
+)
+VOICE_TEXT = "food:voice_text"
+VOICE_PHOTO = "food:voice_photo"
+
+
+async def _voice_alternatives(status: Message, state: FSMContext, text: str) -> None:
+    # Новый ввод не должен попасть в коррекцию веса или чужой сценарий.
+    await state.set_state(FoodStates.waiting_input)
+    await state.update_data(voice_fallback_message_id=status.message_id)
+    await status.edit_text(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✍️ Написать текстом", callback_data=VOICE_TEXT)],
+        [InlineKeyboardButton(text="📸 Отправить фото", callback_data=VOICE_PHOTO)],
+    ]))
+
+
+@router.callback_query(F.data.in_({VOICE_TEXT, VOICE_PHOTO}))
+async def choose_voice_alternative(callback: CallbackQuery, state: FSMContext) -> None:
+    data = await state.get_data()
+    if (callback.message is None
+            or await state.get_state() != FoodStates.waiting_input.state
+            or data.get("voice_fallback_message_id") != callback.message.message_id):
+        await callback.answer("Эта подсказка устарела. Нажми «Записать еду».")
+        return
+    await callback.answer()
+    prompt = (
+        "Напиши, что ты ела и примерно сколько. Например: «омлет из двух яиц и кусок хлеба»."
+        if callback.data == VOICE_TEXT else
+        "Пришли фото блюда через скрепку 📎 или камеру. Постарайся, чтобы вся порция была в кадре."
+    )
+    await callback.message.edit_text(prompt)
 
 
 def _num(value: float) -> str:
@@ -431,11 +465,20 @@ async def handle_food_voice(message: Message, state: FSMContext) -> None:
             raise TranscriptionError("Не удалось скачать голосовое из Telegram")
         spoken = await transcribe(buffer.read())
     except (VoiceNotConfigured, TranscriptionError) as e:
-        await status.edit_text(str(e))
+        # Тишина и слишком длинная запись сохраняют своё точное объяснение.
+        text = str(e)
+        if isinstance(e, VoiceNotConfigured) or text in {
+            "Сервис распознавания речи не ответил. Попробуй ещё раз.",
+            "Не удалось скачать голосовое из Telegram",
+        }:
+            text = VOICE_UNAVAILABLE
+        else:
+            text += "\n\nМожно написать, что ты ела, текстом или отправить фото блюда 📸"
+        await _voice_alternatives(status, state, text)
         return
     except Exception:
         logger.exception("Ошибка расшифровки голосового сообщения")
-        await status.edit_text("Не получилось разобрать голосовое. Попробуй ещё раз или напиши текстом.")
+        await _voice_alternatives(status, state, VOICE_UNAVAILABLE)
         return
 
     await status.edit_text(f"🎤 Услышал: {spoken}\n\n🔍 Разбираю…")
