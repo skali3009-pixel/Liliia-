@@ -2088,6 +2088,7 @@ function renderInsights(items) {
 
 /* Выбор зоны переключает и график: нажал на талию — видишь её динамику. */
 function setMetric(next) {
+  syncMeasurementInput(next);
   if (metric === next) return;
   metric = next;
   for (const button of document.querySelectorAll('#metric-switch .chip-btn')) {
@@ -2115,19 +2116,52 @@ async function refreshProgress() {
   await renderPhotos(progress.photos);
 }
 
+const MEASUREMENT_INPUTS = {
+  weight: ['m-weight', 'weight_kg', 'Вес, кг'],
+  waist: ['m-waist', 'waist_cm', 'Талия, см'],
+  hips: ['m-hips', 'hips_cm', 'Бёдра по ягодицам, см'],
+  thigh: ['m-thigh', 'thigh_cm', 'Одна нога вверху, см'],
+  chest: ['m-chest', 'chest_cm', 'Грудь, см'],
+  arm: ['m-arm', 'arm_cm', 'Одна рука (бицепс), см'],
+};
+
+function syncMeasurementInput(next) {
+  const selected = MEASUREMENT_INPUTS[next] || MEASUREMENT_INPUTS.weight;
+  const extra = document.getElementById('measure-extra');
+  // Переставляем существующие поля, не переименовываем вес в объём.
+  // Черновики остаются в своих полях и не меняют единицы измерения.
+  for (const [id] of Object.values(MEASUREMENT_INPUTS)) {
+    const input = document.getElementById(id);
+    if (id === selected[0]) extra.before(input);
+    else extra.appendChild(input);
+  }
+  extra.parentElement.querySelector('h2').textContent = `Новый замер · ${selected[2]}`;
+  document.getElementById('measure-more').textContent = extra.hidden ? 'другие замеры' : 'свернуть';
+}
+
 async function saveMeasurement() {
-  const body = {
-    weight_kg: document.getElementById('m-weight').value,
-    waist_cm: document.getElementById('m-waist').value,
-    hips_cm: document.getElementById('m-hips').value,
-    thigh_cm: document.getElementById('m-thigh').value,
-    chest_cm: document.getElementById('m-chest').value,
-    arm_cm: document.getElementById('m-arm').value,
-  };
+  const extra = document.getElementById('measure-extra');
+  const body = {};
+  const submitted = [];
+  for (const [id, key] of Object.values(MEASUREMENT_INPUTS)) {
+    const input = document.getElementById(id);
+    // Скрытый черновик веса не отправляем вместе с выбранным объёмом.
+    if (input.parentElement === extra && extra.hidden) continue;
+    if (!input.value.trim()) continue;
+    body[key] = input.value.trim().replace(',', '.');
+    submitted.push([input, input.value]);
+  }
+  if (!submitted.length) {
+    toast('Введи значение замера');
+    return;
+  }
+  const save = document.getElementById('m-save');
+  if (save.disabled) return;
+  save.disabled = true;
   try {
     const result = await api('/api/measurements', { method: 'POST', body: JSON.stringify(body) });
-    for (const id of ['m-weight', 'm-waist', 'm-hips', 'm-thigh', 'm-chest', 'm-arm']) {
-      document.getElementById(id).value = '';
+    for (const [input, value] of submitted) {
+      if (input.value === value) input.value = '';
     }
     haptic('medium');
     toast(result.norms_updated
@@ -2138,6 +2172,7 @@ async function saveMeasurement() {
     // Дошла до цели — об этом нельзя молчать, и спросить надо сразу.
     showArrival(result.arrival);
   } catch (e) { toast(e.message); }
+  finally { save.disabled = false; }
 }
 
 async function uploadPhoto(file) {
@@ -6341,7 +6376,7 @@ async function init() {
   document.getElementById('decide-btn').onclick = decideForMe;
   // Объёмы и «как мерить» — по кнопке: чаще всего записывают один вес.
   for (const [button, box, open, shut] of [
-    ['measure-more', 'measure-extra', 'свернуть', 'объёмы'],
+    ['measure-more', 'measure-extra', 'свернуть', 'другие замеры'],
     ['measure-help', 'measure-help-text', 'скрыть', 'как мерить'],
   ]) {
     document.getElementById(button).onclick = () => {
@@ -6369,10 +6404,7 @@ async function init() {
   }
   for (const button of document.querySelectorAll('#metric-switch .chip-btn')) {
     button.onclick = () => {
-      metric = button.dataset.metric;
-      document.querySelectorAll('#metric-switch .chip-btn').forEach((b) => b.classList.remove('active'));
-      button.classList.add('active');
-      refreshProgress().catch((e) => toast(e.message));
+      setMetric(button.dataset.metric);
     };
   }
   for (const button of document.querySelectorAll('#body-switch .seg-btn')) {
@@ -6397,6 +6429,7 @@ async function init() {
     document.getElementById('chart-table').hidden = !tableMode;
     event.target.textContent = tableMode ? 'график' : 'таблица';
   };
+  syncMeasurementInput(metric);
   document.getElementById('m-save').onclick = saveMeasurement;
 
   document.getElementById('finish-workout').onclick = finishWorkout;
